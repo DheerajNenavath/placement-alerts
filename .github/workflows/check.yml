@@ -1,0 +1,65 @@
+name: placement-alerts
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"   # GitHub may run this late at busy times
+  workflow_dispatch:
+
+concurrency:
+  group: placement-check
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      CLOUD: "1"
+      RUNSTATE_DIR: ${{ github.workspace }}/runstate
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.browsers
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -q -r requirements.txt
+      - name: Cache Chromium
+        id: pw
+        uses: actions/cache@v4
+        with:
+          path: .browsers
+          key: chromium-${{ hashFiles('requirements.txt') }}
+      - run: python -m playwright install --with-deps chromium
+        if: steps.pw.outputs.cache-hit != 'true'
+      - run: python -m playwright install-deps chromium
+        if: steps.pw.outputs.cache-hit == 'true'
+      - name: Restore run state
+        uses: actions/cache/restore@v4
+        with:
+          path: runstate.enc
+          key: runstate-${{ github.run_id }}
+          restore-keys: runstate-
+      - name: Decrypt run state
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+          STATE_JSON: ${{ secrets.STATE_JSON }}
+        run: python ci_state.py restore
+      - name: Check the blog
+        env:
+          CONFIG_JSON: ${{ secrets.CONFIG_JSON }}
+        run: python checker.py check || [ $? -eq 2 ]   # 2 = login expired (alert already sent)
+      - name: Encrypt run state
+        if: always()
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+        run: python ci_state.py save
+      - name: Save run state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: runstate.enc
+          key: runstate-${{ github.run_id }}
